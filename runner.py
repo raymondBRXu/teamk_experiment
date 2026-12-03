@@ -140,9 +140,21 @@ def execute(args):
         raise ValueError("The frozen CSV has changed.")
 
     ids = [key for key, row in rows.items() if row["replicate"] == str(args.replicate)]
+    if args.tasks:
+        if len(args.tasks) != len(set(args.tasks)):
+            raise ValueError("List each task number only once.")
+        by_task = {}
+        for key in ids:
+            by_task.setdefault(rows[key]["task_id"], []).append(key)
+        ids = []
+        for number in args.tasks:
+            task_id = f"t{number:02d}"
+            if task_id not in by_task:
+                raise ValueError(f"Unknown task number {number} for replicate {args.replicate}.")
+            ids.extend(by_task[task_id])
     if args.start_at:
         if args.start_at not in ids:
-            raise ValueError(f"{args.start_at} is not in replicate {args.replicate}.")
+            raise ValueError(f"{args.start_at} is outside the selected runs for replicate {args.replicate}.")
         ids = ids[ids.index(args.start_at):]
     ids = ids[:args.limit]
     prompts = {}
@@ -219,6 +231,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, help="Folder name under outputs/")
     parser.add_argument("--replicate", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--tasks", type=int, nargs="+", metavar="N",
+                        help="Run only these task numbers in the given order, e.g. --tasks 01 04")
     parser.add_argument("--limit", type=int, help="Maximum number of runs")
     parser.add_argument("--concurrency", type=int, choices=range(1, 5), default=1,
                         help="Maximum simultaneous runs within one task (default: 1)")

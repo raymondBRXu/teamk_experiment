@@ -29,6 +29,29 @@ uv run runner.py --output main --replicate 1 --concurrency 4
 
 The pilot and full batch incur API charges. Add `--dry-run` to preview either for free.
 
+## Run selected tasks
+
+Pass space-separated task numbers in the order you want. This example runs
+T01 then T04, with four treatments each (8 runs, 12 model requests).
+
+```sh
+uv run runner.py --output test --tasks 01 04 --concurrency 4
+```
+
+**Omit `--limit` to run the entire selection.** There is no automatic cap.
+With no task selection or starting point, this means all 48 runs in one replicate.
+
+The runner applies these options in order within the chosen replicate.
+
+1. `--tasks` selects and orders tasks. Leading zeros are optional. Omit it
+   to include all tasks in template order. Run IDs stay unchanged.
+2. `--start-at` skips everything before the specified run ID in that selection.
+   The specified run is included.
+3. `--limit` caps the total number of remaining runs. Adding `--limit 6` to
+   the example above keeps all four T01 runs and the first two T04 runs (Baseline and B).
+
+`--concurrency` controls how many runs can overlap and does not change the total.
+
 ## Environment and offline checks
 
 ```sh

@@ -79,6 +79,24 @@ class RunnerTests(unittest.TestCase):
         with (self.out / "results.csv").open() as f:
             return list(csv.DictReader(f))
 
+    def test_task_order_before_start_and_limit(self):
+        status = self.execute(3, "--tasks", "2", "3", "01", "--replicate", "2",
+                              "--start-at", "r059", "--concurrency", "2")
+        self.assertEqual(status, 0, self.log.getvalue())
+        runs = {p.parent.name for p in self.out.glob("*/record.json")}
+        self.assertEqual(runs, {"r059", "r060", "r049"})
+        self.assertEqual(self.api.respond.call_count, 4)
+        last = json.loads((self.out / "r049" / "record.json").read_text())
+        self.assertEqual(self.api.respond.call_args.args[0]["tools"][0]["container"], last["container_id"])
+
+    def test_invalid_task_selections_make_no_calls(self):
+        for options in (("1", "13"), ("01", "1"), ("2", "--start-at", "r001")):
+            with self.subTest(options=options):
+                self.assertEqual(self.execute(1, "--tasks", *options), 1)
+                self.assertFalse(self.out.exists())
+                self.api.create_container.assert_not_called()
+                self.api.respond.assert_not_called()
+
     def test_four_treatments(self):
         self.assertEqual(self.execute(4), 0, self.log.getvalue())
         requests = [call.args[0] for call in self.api.respond.call_args_list]
