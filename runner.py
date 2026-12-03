@@ -1,13 +1,16 @@
 """Run the Team K chart experiment with Python 3.10+."""
 
 import argparse
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 import csv
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import groupby
 import json
 from pathlib import Path
 import re
 import sys
+from threading import Event
 
 from api import API
 from metrics import measure, total
@@ -55,14 +58,14 @@ def save_pair(folder, stem, files):
     (folder / f"{stem}.png").write_bytes(png)
 
 
-def run(api, args, folder, row, task, data, prompts, defects):
+def run(api, args, folder, row, task, data, prompts, defects, stop):
     arm = treatment(row)
     record = {
         "run_id": row["run_id"], "replicate_id": int(row["replicate"]),
         "task_id": row["task_id"], "treatment": arm,
         "guidance": int(row["guidance"]), "validation": int(row["validation"]),
         "model": args.model, "reasoning_effort": args.reasoning_effort,
-        "max_output_tokens": args.max_output_tokens,
+        "max_output_tokens": args.max_output_tokens, "concurrency": args.concurrency,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "data_sha256": DATA_HASH, "container_memory_limit": "1g",
         "status": "running", "rounds": [],
@@ -76,7 +79,11 @@ def run(api, args, folder, row, task, data, prompts, defects):
     try:
         for name in ("plot.py", "plot.png", "draft.py", "draft.png", "error.txt"):
             (folder / name).unlink(missing_ok=True)
+        if stop.is_set():
+            raise CancelledError
         container = record["container_id"] = api.create_container()
+        if stop.is_set():
+            raise CancelledError
         csv_path = api.upload(container, data)
         files = None
         stages = [("generation", prompts["A"] if "A" in arm else "")]
@@ -87,6 +94,9 @@ def run(api, args, folder, row, task, data, prompts, defects):
             entry = {"round": number, "stage": stage, **record_input(payload)}
             record["rounds"].append(entry)
             checkpoint()
+            if stop.is_set():
+                record["rounds"].pop()  # This request was never sent.
+                raise CancelledError
             response, headers = api.respond(payload)
             entry["request_id"] = headers.get("x-request-id")
             entry["metrics"] = measure(response, headers)
@@ -104,7 +114,11 @@ def run(api, args, folder, row, task, data, prompts, defects):
                     files = api.download(container, "revised")
         save_pair(folder, "plot", files)
         record["status"] = "completed"
+    except CancelledError:
+        record["status"] = "cancelled"
+        print(f"{row['run_id']}: cancelled before {stage} finished.", file=sys.stderr)
     except (Exception, KeyboardInterrupt) as exc:
+        stop.set()
         message = f"{row['run_id']} ({stage}, round {len(record['rounds'])}): {type(exc).__name__}: {exc}"
         record.update(status="failed", error=message)
         (folder / "error.txt").write_text(message + "\n", encoding="utf-8")
@@ -147,7 +161,7 @@ def execute(args):
                     print("Warning:", message)
 
     count = sum(1 + int(rows[key]["validation"]) for key in ids)
-    print(f"Replicate {args.replicate}: {len(ids)} runs, {count} model requests.")
+    print(f"Replicate {args.replicate}: {len(ids)} runs, {count} model requests, concurrency {args.concurrency}.")
     if args.dry_run:
         for key in ids:
             print(key, rows[key]["task_id"], treatment(rows[key]))
@@ -164,18 +178,40 @@ def execute(args):
             rows[key].update(old)
 
     api = API()
-    for index, key in enumerate(ids, 1):
+    stop = Event()
+
+    def start(index, key):
+        if stop.is_set():
+            return
         row = rows[key]
         folder = out / key
         print(f"[{index}/{len(ids)}] {key} {row['task_id']} {treatment(row)}", flush=True)
-        folder.mkdir(parents=True, exist_ok=True)
-        for field in fields:
-            if field not in IDENTITY:
-                row[field] = ""
         try:
-            run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects)
+            folder.mkdir(parents=True, exist_ok=True)
+            for field in fields:
+                if field not in IDENTITY:
+                    row[field] = ""
+            run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects, stop)
+        except Exception:
+            stop.set()
+            raise
+
+    # Workers only change their own row. Save the table once all workers have finished.
+    for _, group in groupby(enumerate(ids, 1), key=lambda pair: rows[pair[1]]["task_id"]):
+        try:
+            with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                try:
+                    futures = [pool.submit(start, index, key) for index, key in group]
+                    for future in as_completed(futures):
+                        if error := future.exception():
+                            print(f"Error: {error}", file=sys.stderr, flush=True)
+                except KeyboardInterrupt:
+                    stop.set()
+                    print("Stopping after in-flight requests finish.", file=sys.stderr)
         finally:
             write_table(results, fields, rows)
+        if stop.is_set():
+            raise RuntimeError("Batch stopped. Check the run records before restarting.")
     print(f"Completed. Results: {results}")
 
 
@@ -184,6 +220,8 @@ def main(argv=None):
     parser.add_argument("--output", required=True, help="Folder name under outputs/")
     parser.add_argument("--replicate", type=int, choices=(1, 2), default=1)
     parser.add_argument("--limit", type=int, help="Maximum number of runs")
+    parser.add_argument("--concurrency", type=int, choices=range(1, 5), default=1,
+                        help="Maximum simultaneous runs within one task (default: 1)")
     parser.add_argument("--start-at", help="Start at this run ID, inclusive")
     parser.add_argument("--model", default="gpt-6-luna")
     parser.add_argument("--reasoning-effort", default="medium")

@@ -6,9 +6,11 @@ import io
 import json
 import shutil
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import runner
@@ -102,6 +104,7 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse((folder / "mpg_frozen.csv").exists())
             record = json.loads(saved)
             self.assertEqual(record["status"], "completed")
+            self.assertEqual(record["concurrency"], 1)
             self.assertEqual(len(record["rounds"]), count)
             for entry in record["rounds"]:
                 payload = next(sent)
@@ -193,7 +196,75 @@ class RunnerTests(unittest.TestCase):
 
     def test_empty_prompt_and_dry_run_make_no_calls(self):
         (runner.ROOT / "prompts" / "B.md").write_text("")
-        self.assertEqual(self.execute(4, "--dry-run"), 0)
+        self.assertEqual(self.execute(4, "--dry-run", "--concurrency", "3"), 0)
+        for invalid in ("0", "5"):
+            with self.assertRaises(SystemExit):
+                self.execute(4, "--dry-run", "--concurrency", invalid)
         self.assertEqual(self.execute(4), 1)
         self.api.create_container.assert_not_called()
         self.assertFalse(self.out.exists())
+
+    def test_parallel_runs_finish_one_task_before_starting_the_next(self):
+        barrier = Barrier(4, timeout=5)
+
+        def respond(payload):
+            if "text" not in payload:
+                if "average highway mpg" not in payload["input"][0]["content"][1]["text"]:
+                    for i in range(1, 5):
+                        record = json.loads((self.out / f"r00{i}" / "record.json").read_text())
+                        self.assertEqual(record["status"], "completed")
+                barrier.wait()
+            return self.respond(payload)
+
+        self.api.respond.side_effect = respond
+        self.assertEqual(self.execute(8, "--concurrency", "4"), 0, self.log.getvalue())
+        calls = {}
+        for call in self.api.respond.call_args_list:
+            payload = call.args[0]
+            container = payload["tools"][0]["container"]
+            calls.setdefault(container, []).append("validation" if "text" in payload else "generation")
+        self.assertEqual(len(calls), 8)
+        for row in self.rows()[:8]:
+            record = json.loads((self.out / row["run_id"] / "record.json").read_text())
+            expected = ["generation", "validation"] if row["validation"] == "1" else ["generation"]
+            self.assertEqual(calls[record["container_id"]], expected)
+            self.assertEqual(record["concurrency"], 4)
+            self.assertEqual(record["totals"]["runtime"], len(expected) * 1.25)
+            self.assertEqual(record["totals"]["input_tokens"], len(expected) * 100)
+
+    def test_parallel_failure_skips_validation_and_preserves_unstarted_runs(self):
+        self.assertEqual(self.execute(1, "--start-at", "r004"), 0, self.log.getvalue())
+        untouched = self.out / "r004" / "record.json"
+        saved = untouched.read_bytes()
+        table = self.out / "results.csv"
+        fields, rows = runner.read_table(table)
+        rows["r004"]["final_defect"] = "1"
+        runner.write_table(table, fields, rows)
+        self.api.respond.reset_mock()
+        barrier = Barrier(2, timeout=5)
+
+        def respond(payload):
+            barrier.wait()
+            if payload["input"][0]["content"][2]["text"] == "PROMPT_A":
+                raise RuntimeError("Test parallel error")
+            deadline = time.monotonic() + 5
+            while not (self.out / "r003" / "error.txt").exists():
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Waiting for r003 to fail")
+                time.sleep(0.005)
+            return self.respond(payload)
+
+        self.api.respond.side_effect = respond
+        self.assertEqual(self.execute(4, "--start-at", "r002", "--concurrency", "2"), 1)
+        self.assertEqual(self.api.respond.call_count, 2)
+        self.assertIn("Test parallel error", self.log.getvalue())
+        folder = self.out / "r002"
+        record = json.loads((folder / "record.json").read_text())
+        self.assertEqual(record["status"], "cancelled")
+        self.assertEqual(len(record["rounds"]), 1)
+        self.assertEqual(record["totals"]["runtime"], 1.25)
+        self.assertTrue((folder / "draft.py").exists())
+        self.assertTrue((folder / "draft.png").exists())
+        self.assertEqual(untouched.read_bytes(), saved)
+        self.assertEqual(self.rows()[3]["final_defect"], "1")
+        self.assertFalse((self.out / "r005").exists())

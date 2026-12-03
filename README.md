@@ -2,6 +2,10 @@
 
 ## TL;DR
 
+The commands below use `--concurrency 4` to run one task's four treatments
+in parallel. Omit the flag for the default serial execution. B and AB always
+finish their own draft before validation.
+
 **1. Sync the environment.** Open a terminal in `teamk_experiment` with uv installed.
 
 ```sh
@@ -12,7 +16,7 @@ uv sync --locked
 same terminal. The pilot runs all four treatments on T01 (4 runs, 6 model requests).
 
 ```sh
-uv run runner.py --output pilot --limit 4
+uv run runner.py --output pilot --limit 4 --concurrency 4
 ```
 
 **3. Run all 48.** Check the plots in `outputs/pilot/` first. This command runs
@@ -20,12 +24,10 @@ all 12 tasks × 4 treatments for replicate 1 (72 model requests) and saves them
 in `outputs/main/`. It runs T01 again and leaves the pilot untouched.
 
 ```sh
-uv run runner.py --output main --replicate 1
+uv run runner.py --output main --replicate 1 --concurrency 4
 ```
 
-Both runs incur API charges. Add `--dry-run` to either command for a free preview.
-Runs are serial by default. Add `--concurrency 4` to run all four treatments
-for each task in parallel.
+The pilot and full batch incur API charges. Add `--dry-run` to preview either for free.
 
 ## Environment and offline checks
 
@@ -53,19 +55,20 @@ OpenAI Responses and Containers APIs.
 
 ## Second replicate and run settings
 
-To run the second set of 48 and keep both replicates in `outputs/main/`, use
-the same output name.
+To run the second set of 48, reuse the output name and concurrency setting
+from replicate 1. Both replicates will be available in `outputs/main/`.
 
 ```sh
-uv run runner.py --output main --replicate 2
+uv run runner.py --output main --replicate 2 --concurrency 4
 ```
 
 Replicate 1 is the default. Each replicate has 48 runs and 72 model requests.
 Container setup and file transfers are separate API operations.
-`--concurrency` sets the maximum number of simultaneous runs per task (1–4,
-default 1). The next task waits for the current one to finish. Within a run,
-generation always finishes before validation. Each record includes the concurrency
-setting. Use the same setting across replicates when comparing response times.
+
+`--concurrency` sets the maximum number of simultaneous runs within a task
+(1–4, default 1). The next task starts only after all selected runs for the
+current task finish. Concurrency can affect response times, so each
+`record.json` includes the setting.
 
 `--limit` counts runs. Defaults are `--model gpt-6-luna --reasoning-effort medium
 --max-output-tokens 32768` per response. Other models must support the same tools,
@@ -78,11 +81,13 @@ image input, structured outputs and explicit cache controls.
 | B | Task only | B |
 | AB | Task + A | B |
 
-Each run gets a new 1 GB Code Interpreter container with the original CSV. Each
+Each run has its own 1 GB Code Interpreter container and output folder. Each
 request includes the full CSV text, task and common file delivery instructions.
-Validation reuses the container and receives the actual draft code and PNG as
-text and image inputs. It reports each draft defect and either keeps the original
-files or produces one revised pair. No third request is sent.
+
+For B and AB, round 2 can start as soon as that run's draft is ready, even if
+another treatment is still generating. It reuses the same container and receives
+only that run's draft code and PNG. It checks each defect and either keeps the
+draft or produces one revised pair. No third request is sent.
 
 ## Review and resume
 
@@ -112,23 +117,29 @@ and the failed run's `error.txt` identify the run and stage. Completed rounds st
 in the JSON, so totals on a failed run can be partial. Preflight errors stop
 before any run or output changes.
 
-With concurrent runs, an error stops new model requests. Requests already sent
-can still incur charges. The runner waits for them and saves their results.
-If a run stops before validation, its status is `cancelled` and its draft and
-first-round metrics are retained. Runs that never started keep their old files and scores.
+If another run fails, the runner stops sending new model requests. For B and AB,
+the outcome depends on when the error occurs.
+
+- **Round 2 pending.** If round 1 succeeds, the runner keeps the draft and
+  first-round metrics, skips validation and marks the run `cancelled`.
+- **Round 2 already sent.** The runner waits for the response and saves the
+  final files and metrics if it succeeds.
+
+Requests already sent can still incur charges. Runs that never started keep
+their old files and scores.
 
 To restart at a failed run, use its original output name and replicate. This
 repeats the run from generation and replaces its error record. Copy the failed
 folder first if you need its usage for separate accounting.
 
 ```sh
-uv run runner.py --output main --replicate 2 --start-at r060
+uv run runner.py --output main --replicate 2 --start-at r060 --limit 1
 ```
 
-Add `--limit 1` to repeat only that run. After a parallel batch stops, check
-all run IDs for the interrupted task. Later IDs may have completed while
-earlier ones were cancelled. Rerun individual unfinished IDs to preserve
-completed results, then resume at the first ID of the next task.
+The example repeats only `r060`. Check all run IDs for the interrupted task.
+Later IDs may have completed while earlier ones were cancelled. Repeat each
+unfinished run with `--limit 1` to preserve completed results. Then resume at
+the first ID of the next task without `--limit`, using the original concurrency.
 
 ## Reproduce a plot locally
 
