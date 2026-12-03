@@ -1,0 +1,6 @@
+Before writing code, prepare a plan of up to 250 words for one research-report figure. Use the user’s request, the field definitions, and the supplied records.
+1. Define the answer. For each part of the request, say what the reader should be able to tell from the figure. Identify the point, line, bar, label, or comparison that will show it.
+2. Define the calculation. State which records and fields to use, what one observation represents, and how to calculate the requested result. Specify the denominator, weights, matching rule, or direction of change when it affects the answer.
+3. Plan how to show the result. Choose a chart that makes the main comparison easy to read. Place comparable groups on consistent scales where appropriate. Use clear units and group labels. Choose a way to distinguish groups in both color and grayscale at the final width of 183 mm. Place annotations where data points, lines, and other text will leave them readable.
+4. Choose one check. Name one result the chart author can verify against the source records. If limited data affect an interpretation, identify the affected group and the evidence for that limitation.
+Return only the plan. Leave numerical findings to the script that reads the data.

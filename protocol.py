@@ -69,6 +69,24 @@ def request(args, container_id, csv_path, data, task, prompt, defects, draft=Non
     return payload
 
 
+def record_input(payload):
+    """Keep the assembled text in order and reference files stored separately."""
+    parts = payload["input"][0]["content"]
+    blocks = ["[data/mpg_frozen.csv]"]
+    for part in parts[1:]:
+        if part["type"] == "input_image":
+            blocks.append("[draft.png]")
+        elif part["text"].startswith("Draft Python code:\n"):
+            blocks.append("[draft.py]")
+        else:
+            blocks.append(part["text"])
+    result = {"input": blocks}
+    if "text" in payload:
+        schema = payload["text"]["format"]["schema"]
+        result["defect_types"] = schema["properties"]["defects"]["required"]
+    return result
+
+
 def check_response(response, metrics):
     if response.get("error") or response["status"] != "completed":
         detail = response.get("error") or response.get("incomplete_details")
@@ -78,7 +96,8 @@ def check_response(response, metrics):
     for item in response["output"]:
         if item["type"] == "code_interpreter_call":
             if item["status"] != "completed":
-                raise RuntimeError(f"Code Interpreter {item['status']}: {item.get('outputs')}")
+                logs = "\n".join(o["logs"] for o in item.get("outputs") or [] if "logs" in o)
+                raise RuntimeError(f"Code Interpreter {item['status']}: {logs}")
             for output in item.get("outputs") or []:
                 if "Traceback (most recent call last)" in output.get("logs", ""):
                     raise RuntimeError(output["logs"])

@@ -11,7 +11,7 @@ import sys
 
 from api import API
 from metrics import measure, total
-from protocol import check_response, request, review
+from protocol import check_response, record_input, request, review
 
 
 ROOT = Path(__file__).resolve().parent
@@ -61,6 +61,8 @@ def run(api, args, folder, row, task, data, prompts, defects):
         "run_id": row["run_id"], "replicate_id": int(row["replicate"]),
         "task_id": row["task_id"], "treatment": arm,
         "guidance": int(row["guidance"]), "validation": int(row["validation"]),
+        "model": args.model, "reasoning_effort": args.reasoning_effort,
+        "max_output_tokens": args.max_output_tokens,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "data_sha256": DATA_HASH, "container_memory_limit": "1g",
         "status": "running", "rounds": [],
@@ -68,13 +70,12 @@ def run(api, args, folder, row, task, data, prompts, defects):
 
     def checkpoint():
         record["totals"] = total([r["metrics"] for r in record["rounds"] if "metrics" in r])
-        (folder / "record.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        (folder / "record.json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
     stage = "setup"
     try:
         for name in ("plot.py", "plot.png", "draft.py", "draft.png", "error.txt"):
             (folder / name).unlink(missing_ok=True)
-        (folder / "mpg_frozen.csv").write_bytes(data)
         container = record["container_id"] = api.create_container()
         csv_path = api.upload(container, data)
         files = None
@@ -83,11 +84,10 @@ def run(api, args, folder, row, task, data, prompts, defects):
             stages.append(("validation", prompts["B"]))
         for number, (stage, prompt) in enumerate(stages, 1):
             payload = request(args, container, csv_path, data, task, prompt, defects, files)
-            entry = {"round": number, "stage": stage, "request": payload}
+            entry = {"round": number, "stage": stage, **record_input(payload)}
             record["rounds"].append(entry)
             checkpoint()
             response, headers = api.respond(payload)
-            entry["response"] = response
             entry["request_id"] = headers.get("x-request-id")
             entry["metrics"] = measure(response, headers)
             check_response(response, entry["metrics"])
@@ -98,7 +98,7 @@ def run(api, args, folder, row, task, data, prompts, defects):
                 if "B" in arm:
                     save_pair(folder, "draft", files)
             else:
-                report = entry["review"] = review(response, defects)
+                report = review(response, defects)
                 record["revised"] = any(report["defects"].values())
                 if record["revised"]:
                     files = api.download(container, "revised")
@@ -111,7 +111,6 @@ def run(api, args, folder, row, task, data, prompts, defects):
         raise RuntimeError(message) from exc
     finally:
         checkpoint()
-    return record["totals"]["runtime"]
 
 
 def execute(args):
@@ -174,7 +173,7 @@ def execute(args):
             if field not in IDENTITY:
                 row[field] = ""
         try:
-            row["runtime"] = run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects)
+            run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects)
         finally:
             write_table(results, fields, rows)
     print(f"Completed. Results: {results}")

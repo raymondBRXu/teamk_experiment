@@ -54,6 +54,7 @@ class RunnerTests(unittest.TestCase):
             text = json.dumps({"defects": defects, "notes": "Checked the draft."})
             if not any(defects.values()):
                 output.clear()
+        output.append({"type": "reasoning", "encrypted_content": "opaque_reasoning"})
         output.append({"type": "message", "content": [{"type": "output_text", "text": text}]})
         return {
             "id": "resp_test", "model": payload["model"], "status": "completed",
@@ -94,29 +95,49 @@ class RunnerTests(unittest.TestCase):
         sent = iter(requests)
         for row, count in zip(self.rows(), (1, 2, 1, 2)):
             folder = self.out / row["run_id"]
-            record = json.loads((folder / "record.json").read_text())
+            saved = (folder / "record.json").read_text()
+            for raw in ("encrypted_content", "opaque_reasoning", data.splitlines()[0],
+                        PNG["plot"], "print('plot')", "Checked the draft."):
+                self.assertNotIn(raw, saved)
+            self.assertFalse((folder / "mpg_frozen.csv").exists())
+            record = json.loads(saved)
             self.assertEqual(record["status"], "completed")
             self.assertEqual(len(record["rounds"]), count)
             for entry in record["rounds"]:
-                self.assertEqual(entry["request"], next(sent))
+                payload = next(sent)
+                self.assertEqual(record["model"], payload["model"])
+                self.assertEqual(record["reasoning_effort"], payload["reasoning"]["effort"])
+                self.assertEqual(record["max_output_tokens"], payload["max_output_tokens"])
+                content = payload["input"][0]["content"]
+                expected = ["[data/mpg_frozen.csv]", content[1]["text"]]
+                if content[2]["text"].startswith("PROMPT_"):
+                    expected.append(content[2]["text"])
+                if "text" in payload:
+                    expected.extend(["[draft.py]", "[draft.png]"])
+                expected.append(content[-1]["text"])
+                self.assertEqual(entry["input"], expected)
+                self.assertFalse({"request", "response", "review"}.intersection(entry))
+                self.assertEqual(entry["metrics"]["runtime"], 1.25)
             totals = record["totals"]
             self.assertEqual(totals["input_tokens"], count * 100)
             self.assertEqual(totals["output_tokens"], count * 60)
             self.assertEqual(totals["reasoning_tokens"], count * 20)
             self.assertEqual(totals["container_count"], 1)
             self.assertEqual(totals["code_interpreter_calls"], 2 if row["run_id"] == "r004" else 1)
-            self.assertEqual(float(row["runtime"]), count * 1.25)
-            self.assertEqual((row["api_cost"], row["label_defect"]), ("", ""))
+            self.assertEqual(totals["runtime"], count * 1.25)
+            self.assertEqual((row["runtime"], row["api_cost"], row["label_defect"]), ("", "", ""))
             stem = "revised" if row["run_id"] == "r004" else "plot"
             for ext, expected in zip(("py", "png"), artifacts(None, stem)):
                 self.assertEqual((folder / f"plot.{ext}").read_bytes(), expected)
             if count == 2:
+                self.assertEqual(record["revised"], stem == "revised")
                 self.assertEqual((folder / "draft.png").read_bytes(), base64.b64decode(PNG["plot"]))
 
     def test_only_selected_runs_are_overwritten(self):
         self.assertEqual(self.execute(2), 0, self.log.getvalue())
         rows = self.rows()
         rows[0]["final_defect"] = rows[1]["final_defect"] = "1"
+        rows[0]["runtime"] = rows[1]["runtime"] = "5"
         with (self.out / "results.csv").open("w", newline="") as f:
             writer = csv.DictWriter(f, rows[0].keys())
             writer.writeheader()
@@ -125,6 +146,7 @@ class RunnerTests(unittest.TestCase):
         saved = record.read_bytes()
         self.assertEqual(self.execute(1), 0, self.log.getvalue())
         self.assertEqual([r["final_defect"] for r in self.rows()[:2]], ["", "1"])
+        self.assertEqual([r["runtime"] for r in self.rows()[:2]], ["", "5"])
         self.assertEqual(record.read_bytes(), saved)
 
     def test_validation_error_stops_execution_and_preserves_draft(self):
@@ -164,10 +186,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.execute(None, "--replicate", "2"), 0, self.log.getvalue())
         self.assertEqual(self.api.respond.call_count, 144)
         self.assertEqual(self.api.create_container.call_count, 96)
-        self.assertTrue(all(r["runtime"] for r in self.rows()))
+        self.assertTrue(all(r["runtime"] == "" for r in self.rows()))
         self.assertEqual(self.rows()[47]["final_defect"], "1")
         last = json.loads((self.out / "r096" / "record.json").read_text())
-        self.assertIn("scale_defect", last["rounds"][1]["review"]["defects"])
+        self.assertIn("scale_defect", last["rounds"][1]["defect_types"])
 
     def test_empty_prompt_and_dry_run_make_no_calls(self):
         (runner.ROOT / "prompts" / "B.md").write_text("")

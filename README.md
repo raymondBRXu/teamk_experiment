@@ -1,7 +1,21 @@
 # Team K chart experiment
 
-Run from this directory with Python 3.10+ and the standard library. For live runs, export
-`SYSEN5300_PROJECT_1` with a key that has access to the OpenAI Responses and Containers APIs.
+## Set up with uv
+
+With uv installed, run these commands from the `teamk_experiment` directory.
+
+```sh
+uv sync --locked
+uv run python -m unittest -v
+uv run runner.py --output pilot --limit 4 --dry-run
+```
+
+This project uses its own `.venv` and `uv.lock`. uv selects Python 3.12 and
+can download it if needed. The runner and tests use only the standard library.
+No environment activation or API key is needed for the tests or preview.
+
+For live runs, export `SYSEN5300_PROJECT_1` with a key that has access to the
+OpenAI Responses and Containers APIs.
 
 ## Prepare
 
@@ -16,16 +30,12 @@ Run from this directory with Python 3.10+ and the standard library. For live run
 ## Run
 
 ```sh
-# Preview and offline tests. Neither requires an API key.
-python3 runner.py --output pilot --limit 4 --dry-run
-python3 -m unittest -v
-
 # Live pilot on T01 with all four treatments
-python3 runner.py --output pilot --limit 4
+uv run runner.py --output pilot --limit 4
 
 # Full experiment, one replicate at a time
-python3 runner.py --output main --replicate 1
-python3 runner.py --output main --replicate 2
+uv run runner.py --output main --replicate 1
+uv run runner.py --output main --replicate 2
 ```
 
 Replicate 1 is the default. Each replicate runs serially in template order, with
@@ -50,20 +60,23 @@ files or produces one revised pair. No third request is sent.
 ## Review and resume
 
 - `outputs/<name>/results.csv` is the scoring table for both replicates. The runner
-  fills only `runtime`. Enter scores and `api_cost` here after the batch finishes.
+  leaves scores, `api_cost` and `runtime` blank for later entry.
   The original table remains a template. Do not edit the output table or start
   another batch with the same name while a batch is running.
-- `outputs/<name>/<run_id>/` contains `plot.py`, `plot.png`, a copy of the CSV,
-  and `record.json`. B and AB also retain `draft.py` and `draft.png`.
+- `outputs/<name>/<run_id>/` contains `plot.py`, `plot.png` and `record.json`.
+  B and AB also retain `draft.py` and `draft.png`.
   The runner checks Python syntax and PNG file markers without executing generated code locally.
-- The JSON contains the exact request bodies (including the encoded draft image),
-  returned responses, per-round metrics and totals. Model self-checks stay in JSON.
+- `rounds[].input` in the JSON lists the assembled text in request order.
+  The dataset, draft code and draft image appear as file references. The JSON
+  omits response bodies, encrypted reasoning and validation notes. For B and AB,
+  `revised` indicates whether a new pair of files was selected.
+- Per-round usage is in `rounds[].metrics` and cumulative usage is in `totals`.
   `output_tokens` includes `reasoning_tokens`. Tool counts and container IDs are
   recorded separately. No monetary cost or billable duration is inferred.
-- Runtime is the sum of server processing times in seconds. Each round uses
+- `totals.runtime` is the sum of server processing times in seconds. Each round uses
   `openai-processing-ms` or, when absent, `completed_at - created_at` at second
-  resolution. File transfers are excluded. Missing measurements are null in JSON
-  and blank in CSV. Cache mode is explicit with no breakpoints. Reported nonzero
+  resolution. File transfers are excluded. Missing measurements are null in JSON.
+  Cache mode is explicit with no breakpoints. Reported nonzero
   cache reads or writes stop the experiment.
 
 Reusing an output name replaces only runs actually started and clears their old
@@ -77,7 +90,22 @@ repeats the run from generation and replaces its error record. Copy the failed
 folder first if you need its usage for separate accounting.
 
 ```sh
-python3 runner.py --output main --replicate 2 --start-at r060
+uv run runner.py --output main --replicate 2 --start-at r060
 ```
 
 Add `--limit 1` to repeat only that run.
+
+## Reproduce a plot locally
+
+Plots are generated in Code Interpreter. Local rendering is optional.
+After reviewing the script, use a temporary folder with a link to the CSV.
+Adjust the `--with` packages to match the script's imports. They apply only
+to this command and are outside the experiment lockfile.
+
+```sh
+work=$(mktemp -d)
+cp outputs/pilot/r004/plot.py "$work/"
+ln -s "$PWD/data/mpg_frozen.csv" "$work/mpg_frozen.csv"
+uv run --with numpy --with pandas --with matplotlib python "$work/plot.py"
+echo "$work/plot.png"
+```
