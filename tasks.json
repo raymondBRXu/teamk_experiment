@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "data_context": "Use only the supplied mpg_frozen.csv. Each row is one recorded vehicle configuration, not a vehicle sale or an independent driver. The columns are manufacturer, model, displ (engine displacement, liters), year (1999 or 2008), cyl, trans, drv, cty, hwy, fl, and class. cty and hwy are city and highway fuel economy in US miles per gallon (mpg): higher mpg means less fuel used for the same distance. drv codes f, r, and 4 mean front-wheel, rear-wheel, and four-wheel drive. Keep every original row, including duplicate rows; do not deduplicate or invent observations. There are no missing source cells; some combinations of categorical groups have no observations. An unobserved group's mean or quantile is unavailable, not zero. A zero count or percentage is valid when the defined denominator is positive. Treat the two years as observed comparison groups, not a continuous time series or proof of a causal change. No particular chart type is required: choose any static chart or set of panels that communicates all requested comparisons without misleading scale or encoding.",
+  "tasks": [
+    {
+      "task_id": "c01",
+      "title": "Drive-type fuel economy within vehicle classes",
+      "request": "I want to compare the highway fuel economy of front-wheel, rear-wheel, and four-wheel-drive vehicles without mixing together different kinds of vehicles. Show the comparison within each vehicle class, indicate how much data support each comparison, and make it clear when a combination has no observations.",
+      "analysis_rules": "Pool the two years and retain all rows. For each class-by-drv combination, calculate the arithmetic mean of hwy and the number of records. Use all observed vehicle classes and all three drive codes as the comparison grid. Cells with no records have n=0 and an unavailable mean; never draw them as zero mpg. Display or label the sample counts and make unavailable cells identifiable. Comparisons shown in separate panels must use the same mpg scale. Interpret differences as descriptions of this dataset, not causal effects of changing drive type.",
+      "checks": [
+        {
+          "check_id": "execution",
+          "category": "execution",
+          "description": "The supplied code executes under the common protocol and produces a readable final chart artifact."
+        },
+        {
+          "check_id": "means",
+          "category": "numeric",
+          "description": "Every represented class-by-drive mean equals the arithmetic mean of hwy for that cell, retaining original rows."
+        },
+        {
+          "check_id": "counts",
+          "category": "numeric",
+          "description": "Sample counts match the number of original records in each class-by-drive cell and are available on the chart."
+        },
+        {
+          "check_id": "coverage",
+          "category": "completeness",
+          "description": "The output supports comparison within every observed vehicle class and identifies all three drive categories."
+        },
+        {
+          "check_id": "unsupported_cells",
+          "category": "semantic",
+          "description": "Unobserved combinations are identifiable as no data; their means are not plotted or reported as zero or fabricated values."
+        },
+        {
+          "check_id": "comparison_scale",
+          "category": "encoding",
+          "description": "Drive-type values are visually comparable on a common mpg scale across any panels; a given drive category has a consistent encoding."
+        },
+        {
+          "check_id": "labels",
+          "category": "readability",
+          "description": "Highway mpg, vehicle classes, drive-type meanings, and sample counts are identifiable without clipped or overlapping essential labels."
+        }
+      ]
+    },
+    {
+      "task_id": "c02",
+      "title": "Vehicle-class composition across years",
+      "request": "How did the mix of vehicle classes in this dataset differ between 1999 and 2008? Show each class's share of that year's records and which classes gained or lost share, so I can distinguish changes in the sample's composition from changes in fuel economy.",
+      "analysis_rules": "For each year, divide a class's record count by the total record count in that same year and multiply by 100. Include every observed class in both years, retaining all original records. The change for each class is its 2008 share minus its 1999 share, expressed in percentage points, not a percent growth rate. Show both years' shares and the signed change, using chart marks or readable annotations. The shares describe dataset composition, not sales or population market share. Keep class identities and the percentage scale consistent across years.",
+      "checks": [
+        {
+          "check_id": "execution",
+          "category": "execution",
+          "description": "The supplied code executes under the common protocol and produces a readable final chart artifact."
+        },
+        {
+          "check_id": "shares",
+          "category": "numeric",
+          "description": "All displayed class shares equal the class count divided by its own year's total, multiplied by 100."
+        },
+        {
+          "check_id": "changes",
+          "category": "numeric",
+          "description": "Signed share changes equal 2008 minus 1999 and are expressed in percentage points."
+        },
+        {
+          "check_id": "coverage",
+          "category": "completeness",
+          "description": "Every observed class is included for both years, with both shares and the change available to the reader."
+        },
+        {
+          "check_id": "comparison_encoding",
+          "category": "encoding",
+          "description": "Class identity and percentage scales are consistent across years, so the same class can be compared directly."
+        },
+        {
+          "check_id": "labels",
+          "category": "readability",
+          "description": "Years, vehicle classes, percentage shares, and percentage-point changes are clearly distinguished, with readable essential labels."
+        },
+        {
+          "check_id": "scope",
+          "category": "semantic",
+          "description": "The output describes the recorded sample composition and does not relabel the values as sales, population market share, or fuel-economy changes."
+        }
+      ]
+    },
+    {
+      "task_id": "c03",
+      "title": "Raw versus class-standardized drive comparison",
+      "request": "Front-wheel-drive and four-wheel-drive vehicles may appear to have different highway fuel economy partly because they include different kinds of vehicles. Show the overall comparison and a comparison that gives the two drive groups the same vehicle-class mix. Also show the within-class differences used in that adjusted comparison.",
+      "analysis_rules": "Pool years and use only drv=f and drv=4; retain all qualifying original rows. The raw comparison is the arithmetic mean hwy within each drive group across all its classes. For the standardized comparison, retain only classes with observations in both drive groups. For each retained class, set its common weight to the combined f-plus-4 record count in that class divided by the combined count across retained classes. Use the same weights for both drive groups: standardized mean=sum(weight_class * mean_hwy_class_drive). Report differences as front-wheel minus four-wheel mpg. Show the raw and standardized group means and gaps, plus the mean gaps within all common-support classes; marks or annotations are acceptable. Do not impute unsupported class-drive means or describe standardization as proof of causation.",
+      "checks": [
+        {
+          "check_id": "execution",
+          "category": "execution",
+          "description": "The supplied code executes under the common protocol and produces a readable final chart artifact."
+        },
+        {
+          "check_id": "raw_values",
+          "category": "numeric",
+          "description": "Raw f and 4 means and the front-minus-four gap use all qualifying original records and match their arithmetic means."
+        },
+        {
+          "check_id": "common_support",
+          "category": "semantic",
+          "description": "Standardization includes exactly the classes observed in both drive groups, with no fabricated class-drive means."
+        },
+        {
+          "check_id": "standardized_values",
+          "category": "numeric",
+          "description": "Both standardized means use the same pooled-record class weights over common support; the standardized gap is front minus four."
+        },
+        {
+          "check_id": "within_class_values",
+          "category": "numeric",
+          "description": "The output presents the correct front-minus-four mean hwy difference for every common-support class."
+        },
+        {
+          "check_id": "coverage_and_labels",
+          "category": "completeness",
+          "description": "Raw and standardized group means and gaps, common-support class gaps, highway mpg units, and direction of subtraction are clearly identified."
+        },
+        {
+          "check_id": "comparison_encoding",
+          "category": "encoding",
+          "description": "Matched comparisons use consistent scales and group identities; zero and the direction of any signed gap are legible, without clipped essential labels."
+        }
+      ]
+    },
+    {
+      "task_id": "c04",
+      "title": "Matched-model fuel-economy change",
+      "request": "I want to see how highway fuel economy differs between the 1999 and 2008 records for the same named vehicle models. Compare each model with itself, then show the five models with the largest signed percentage changes and the five with the smallest changes. Let me see the two years' fuel economy and how many configurations were recorded for each selected model.",
+      "analysis_rules": "Identify a named model by the pair (manufacturer, model), not model text alone. Within each manufacturer-model-year group, calculate the arithmetic mean hwy and record count, retaining all rows. Include only manufacturer-model pairs with records in both 1999 and 2008. For every matched pair, calculate percentage change as 100*(mean_hwy_2008/mean_hwy_1999-1). Select the five largest changes by sorting change descending, then manufacturer and model ascending to break ties; select the five smallest changes by sorting change ascending, then manufacturer and model ascending. Show the union of these selections without duplicates. For every selected pair, present both year means, the signed percentage change, and each year's count, ordered by change descending with the same alphabetical tie-break. The smallest signed changes are not necessarily declines. This is a comparison of sampled configurations, not repeated measurement of the same physical vehicle or proof of technological causation.",
+      "checks": [
+        {
+          "check_id": "execution",
+          "category": "execution",
+          "description": "The supplied code executes under the common protocol and produces a readable final chart artifact."
+        },
+        {
+          "check_id": "matching",
+          "category": "semantic",
+          "description": "Models are matched on manufacturer plus model, and only pairs observed in both years are included."
+        },
+        {
+          "check_id": "means",
+          "category": "numeric",
+          "description": "Each paired year value is the arithmetic mean hwy across that manufacturer-model-year's original records."
+        },
+        {
+          "check_id": "percentage_change",
+          "category": "numeric",
+          "description": "Every signed percentage change uses the 1999 mean as its denominator and subtracts the 1999 level from the 2008 level."
+        },
+        {
+          "check_id": "counts",
+          "category": "numeric",
+          "description": "The count for each matched model in each year is correct and available to the reader."
+        },
+        {
+          "check_id": "coverage_and_order",
+          "category": "completeness",
+          "description": "Selection uses the five largest and five smallest changes across all eligible matched pairs, with the specified alphabetical tie-break; the selected union is shown once per pair with both means and percentage change, in the required order."
+        },
+        {
+          "check_id": "labels_and_scale",
+          "category": "readability",
+          "description": "Manufacturer-model identities, years, mpg, percent change, and sample counts are readable; comparisons use consistent scales and encodings."
+        }
+      ]
+    },
+    {
+      "task_id": "c05",
+      "title": "MPG improvement versus equal-distance fuel savings",
+      "request": "For each vehicle class, show the difference between saying highway driving gives better mpg than city driving and saying it uses less fuel for the same distance. I want to compare the typical percentage improvement under both descriptions without treating the two percentages as interchangeable.",
+      "analysis_rules": "Pool years and retain every original record. For each record calculate mpg_improvement_pct=100*(hwy/cty-1) and equal_distance_fuel_reduction_pct=100*(1-cty/hwy). These describe the same record's city-to-highway comparison using different denominators. Then take the arithmetic mean of each per-record percentage within each vehicle class; do not calculate a percentage from class-average mpg instead. Show both class-level mean percentages and the class record count. Use a common percentage scale and make clear which series is mpg improvement and which is equal-distance fuel-consumption reduction. No mileage, fuel-price, or emissions assumptions are needed.",
+      "checks": [
+        {
+          "check_id": "execution",
+          "category": "execution",
+          "description": "The supplied code executes under the common protocol and produces a readable final chart artifact."
+        },
+        {
+          "check_id": "mpg_improvement",
+          "category": "numeric",
+          "description": "The mpg series equals the class mean of per-record 100*(hwy/cty-1), retaining original rows."
+        },
+        {
+          "check_id": "fuel_reduction",
+          "category": "numeric",
+          "description": "The fuel-reduction series equals the class mean of per-record 100*(1-cty/hwy), retaining original rows."
+        },
+        {
+          "check_id": "counts",
+          "category": "numeric",
+          "description": "Each vehicle-class sample count matches the original record count and is available to the reader."
+        },
+        {
+          "check_id": "coverage",
+          "category": "completeness",
+          "description": "Every observed vehicle class has both requested percentage quantities represented."
+        },
+        {
+          "check_id": "metric_distinction",
+          "category": "semantic",
+          "description": "MPG improvement and equal-distance fuel reduction are clearly distinguished, with the city-to-highway direction correct."
+        },
+        {
+          "check_id": "labels_and_scale",
+          "category": "readability",
+          "description": "The percentage scale and series encodings are consistent, and class identities, percent units, and essential labels are readable."
+        }
+      ]
+    },
+    {
+      "task_id": "c06",
+      "title": "Within-class city fuel-economy distributions",
+      "request": "A single average may hide how different the vehicles within a class are. Compare the typical city fuel economy and the spread within every vehicle class, including the lower and upper parts of each distribution, and show how much data each class contains.",
+      "analysis_rules": "Pool years and retain every original record. For cty within each class compute the 10th, 25th, 50th, 75th, and 90th percentiles using linear interpolation as in numpy.quantile(method='linear') or pandas.quantile(interpolation='linear'). Show all five quantiles and the sample count for every class, using any readable static encoding. The middle 50% is Q25 to Q75, the median is Q50, and the outer requested interval is P10 to P90; do not substitute minima, maxima, standard errors, or default 1.5-IQR boxplot whiskers for that interval. Use a common city-mpg scale across all groups or panels and label the interval definitions.",
+      "checks": [
+        {
+          "check_id": "execution",
+          "category": "execution",
+          "description": "The supplied code executes under the common protocol and produces a readable final chart artifact."
+        },
+        {
+          "check_id": "median",
+          "category": "numeric",
+          "description": "Every class median matches the 50th percentile of its original cty records."
+        },
+        {
+          "check_id": "quartiles",
+          "category": "numeric",
+          "description": "Every class's Q25 and Q75 use the specified linear interpolation and match the reference values."
+        },
+        {
+          "check_id": "outer_quantiles",
+          "category": "numeric",
+          "description": "The displayed outer interval is the correctly calculated P10-to-P90 interval, rather than another whisker or uncertainty definition."
+        },
+        {
+          "check_id": "counts",
+          "category": "numeric",
+          "description": "Every class sample count matches the number of original records and is available to the reader."
+        },
+        {
+          "check_id": "coverage_and_definitions",
+          "category": "completeness",
+          "description": "All observed classes and all five requested quantiles are represented, with median, middle-50%, and P10-P90 meanings identifiable."
+        },
+        {
+          "check_id": "labels_and_scale",
+          "category": "readability",
+          "description": "Class identities and city mpg are readable, and the same mpg scale is used across groups or panels without misleading interval encodings."
+        }
+      ]
+    }
+  ],
+  "evaluation_protocol_notes": [
+    "The same request, analysis_rules, data dictionary, CSV, and output constraints apply to every experimental condition. ",
+    "Evaluators apply the same checklist derived from these public requirements; the evaluator checklist and reference tables are not additional model inputs. ",
+    "The additional analysis_rules make the intended quantities unambiguous and are shared task facts, not treatment A. ",
+    "Numerical reference answers are held separately by evaluators and must not be supplied to generation or repair calls."
+  ]
+}

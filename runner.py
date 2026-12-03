@@ -1,0 +1,207 @@
+"""Run the Team K chart experiment with Python 3.10+."""
+
+import argparse
+import csv
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import sys
+
+from api import API
+from metrics import measure, total
+from protocol import check_response, request, review
+
+
+ROOT = Path(__file__).resolve().parent
+DATA_HASH = "d3b426489bc03bbb96c9376cb1869a6166963d18b7bb7f6583388aa05b27725e"
+IDENTITY = ("run_id", "replicate", "task_id", "guidance", "validation")
+
+
+def treatment(row):
+    return {"00": "baseline", "10": "A", "01": "B", "11": "AB"}[
+        row["guidance"] + row["validation"]
+    ]
+
+
+def read_table(path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        rows = {}
+        for row in reader:
+            key = row["run_id"]
+            if not re.fullmatch(r"r\d+", key) or key in rows:
+                raise ValueError(f"Invalid or duplicate run_id in {path}: {key}")
+            rows[key] = row
+        return reader.fieldnames, rows
+
+
+def write_table(path, fields, rows):
+    temp = path.with_suffix(".tmp")
+    with temp.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fields)
+        writer.writeheader()
+        writer.writerows(rows.values())
+    temp.replace(path)
+
+
+def save_pair(folder, stem, files):
+    code, png = files
+    if not code.strip() or not png.startswith(b"\x89PNG\r\n\x1a\n") or png[-8:-4] != b"IEND":
+        raise ValueError(f"Missing Python code or invalid PNG for {stem}.")
+    compile(code, f"{stem}.py", "exec")  # Syntax check only. Never execute locally.
+    (folder / f"{stem}.py").write_bytes(code)
+    (folder / f"{stem}.png").write_bytes(png)
+
+
+def run(api, args, folder, row, task, data, prompts, defects):
+    arm = treatment(row)
+    record = {
+        "run_id": row["run_id"], "replicate_id": int(row["replicate"]),
+        "task_id": row["task_id"], "treatment": arm,
+        "guidance": int(row["guidance"]), "validation": int(row["validation"]),
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "data_sha256": DATA_HASH, "container_memory_limit": "1g",
+        "status": "running", "rounds": [],
+    }
+
+    def checkpoint():
+        record["totals"] = total([r["metrics"] for r in record["rounds"] if "metrics" in r])
+        (folder / "record.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    stage = "setup"
+    try:
+        for name in ("plot.py", "plot.png", "draft.py", "draft.png", "error.txt"):
+            (folder / name).unlink(missing_ok=True)
+        (folder / "mpg_frozen.csv").write_bytes(data)
+        container = record["container_id"] = api.create_container()
+        csv_path = api.upload(container, data)
+        files = None
+        stages = [("generation", prompts["A"] if "A" in arm else "")]
+        if "B" in arm:
+            stages.append(("validation", prompts["B"]))
+        for number, (stage, prompt) in enumerate(stages, 1):
+            payload = request(args, container, csv_path, data, task, prompt, defects, files)
+            entry = {"round": number, "stage": stage, "request": payload}
+            record["rounds"].append(entry)
+            checkpoint()
+            response, headers = api.respond(payload)
+            entry["response"] = response
+            entry["request_id"] = headers.get("x-request-id")
+            entry["metrics"] = measure(response, headers)
+            check_response(response, entry["metrics"])
+            if number == 1:
+                if not entry["metrics"]["code_interpreter_calls"]:
+                    raise RuntimeError("Generation returned no Code Interpreter call.")
+                files = api.download(container, "plot")
+                if "B" in arm:
+                    save_pair(folder, "draft", files)
+            else:
+                report = entry["review"] = review(response, defects)
+                record["revised"] = any(report["defects"].values())
+                if record["revised"]:
+                    files = api.download(container, "revised")
+        save_pair(folder, "plot", files)
+        record["status"] = "completed"
+    except (Exception, KeyboardInterrupt) as exc:
+        message = f"{row['run_id']} ({stage}, round {len(record['rounds'])}): {type(exc).__name__}: {exc}"
+        record.update(status="failed", error=message)
+        (folder / "error.txt").write_text(message + "\n", encoding="utf-8")
+        raise RuntimeError(message) from exc
+    finally:
+        checkpoint()
+    return record["totals"]["runtime"]
+
+
+def execute(args):
+    fields, rows = read_table(ROOT / "results/results.csv")
+    defects = [k for k in fields if k.endswith("_defect") and k != "final_defect"]
+    if not defects:
+        raise ValueError("No defect subtype columns in the results template.")
+    tasks = {key.lower(): text.strip() for key, text in re.findall(
+        r"\|\s*\*\*(T\d+)\*\*\s*\|(.+)\|", (ROOT / "task.md").read_text(encoding="utf-8")
+    )}
+    data = (ROOT / "data/mpg_frozen.csv").read_bytes()
+    if sha256(data).hexdigest() != DATA_HASH:
+        raise ValueError("The frozen CSV has changed.")
+
+    ids = [key for key, row in rows.items() if row["replicate"] == str(args.replicate)]
+    if args.start_at:
+        if args.start_at not in ids:
+            raise ValueError(f"{args.start_at} is not in replicate {args.replicate}.")
+        ids = ids[ids.index(args.start_at):]
+    ids = ids[:args.limit]
+    prompts = {}
+    for key in ids:
+        row = rows[key]
+        if row["task_id"] not in tasks:
+            raise ValueError(f"{key}: unknown task {row['task_id']}.")
+        for letter in ("A", "B"):
+            if letter in treatment(row) and letter not in prompts:
+                path = ROOT / "prompts" / f"{letter}.md"
+                prompts[letter] = path.read_text(encoding="utf-8")
+                if not prompts[letter].strip():
+                    message = f"{key} requires a non-empty {path}."
+                    if not args.dry_run:
+                        raise ValueError(message)
+                    print("Warning:", message)
+
+    count = sum(1 + int(rows[key]["validation"]) for key in ids)
+    print(f"Replicate {args.replicate}: {len(ids)} runs, {count} model requests.")
+    if args.dry_run:
+        for key in ids:
+            print(key, rows[key]["task_id"], treatment(rows[key]))
+        return
+
+    out = ROOT / "outputs" / args.output
+    results = out / "results.csv"
+    if results.exists():
+        old_fields, previous = read_table(results)
+        fields += [k for k in old_fields if k not in fields]
+        for key, old in previous.items():
+            if any(rows[key][k] != old[k] for k in IDENTITY):
+                raise ValueError(f"{key}: saved run identity differs from the template.")
+            rows[key].update(old)
+
+    api = API()
+    for index, key in enumerate(ids, 1):
+        row = rows[key]
+        folder = out / key
+        print(f"[{index}/{len(ids)}] {key} {row['task_id']} {treatment(row)}", flush=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        for field in fields:
+            if field not in IDENTITY:
+                row[field] = ""
+        try:
+            row["runtime"] = run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects)
+        finally:
+            write_table(results, fields, rows)
+    print(f"Completed. Results: {results}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", required=True, help="Folder name under outputs/")
+    parser.add_argument("--replicate", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--limit", type=int, help="Maximum number of runs")
+    parser.add_argument("--start-at", help="Start at this run ID, inclusive")
+    parser.add_argument("--model", default="gpt-6-luna")
+    parser.add_argument("--reasoning-effort", default="medium")
+    parser.add_argument("--max-output-tokens", type=int, default=32768)
+    parser.add_argument("--dry-run", action="store_true", help="Preview without API calls or writes")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[\w-][\w.-]*", args.output):
+        parser.error("--output must be a single folder name.")
+    if (args.limit is not None and args.limit < 1) or args.max_output_tokens < 1:
+        parser.error("--limit and --max-output-tokens must be positive.")
+    try:
+        execute(args)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
