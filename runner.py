@@ -12,7 +12,7 @@ import re
 import sys
 from threading import Event
 
-from api import API
+from api import API, APIError
 from metrics import measure, total
 from protocol import check_response, record_input, request, review
 
@@ -49,13 +49,28 @@ def write_table(path, fields, rows):
     temp.replace(path)
 
 
+def has_png_markers(png):
+    return png.startswith(b"\x89PNG\r\n\x1a\n") and png[-8:-4] == b"IEND"
+
+
 def save_pair(folder, stem, files):
     code, png = files
-    if not code.strip() or not png.startswith(b"\x89PNG\r\n\x1a\n") or png[-8:-4] != b"IEND":
+    if not code.strip() or not has_png_markers(png):
         raise ValueError(f"Missing Python code or invalid PNG for {stem}.")
     compile(code, f"{stem}.py", "exec")  # Syntax check only. Never execute locally.
     (folder / f"{stem}.py").write_bytes(code)
     (folder / f"{stem}.png").write_bytes(png)
+
+
+def save_partial_draft(folder, files):
+    # Broken Python can help validation. Never submit a truncated PNG as an image.
+    code, png = files
+    if code:
+        (folder / "draft.py").write_bytes(code)
+    if has_png_markers(png):
+        (folder / "draft.png").write_bytes(png)
+        return code, png
+    return code, b""
 
 
 def run(api, args, folder, row, task, data, prompts, defects, stop):
@@ -75,7 +90,16 @@ def run(api, args, folder, row, task, data, prompts, defects, stop):
         record["totals"] = total([r["metrics"] for r in record["rounds"] if "metrics" in r])
         (folder / "record.json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    stage = "setup"
+    def log_error(detail):
+        message = f"{row['run_id']} ({stage}, round {number}): {detail}"
+        if entry is not None:
+            entry.update(status="failed", error=detail)
+        with (folder / "error.txt").open("a", encoding="utf-8") as log:
+            print(message, file=log)
+        return message
+
+    stage, number, entry = "setup", 0, None
+    generation_error = ""
     try:
         for name in ("plot.py", "plot.png", "draft.py", "draft.png", "error.txt"):
             (folder / name).unlink(missing_ok=True)
@@ -90,8 +114,10 @@ def run(api, args, folder, row, task, data, prompts, defects, stop):
         if "B" in arm:
             stages.append(("validation", prompts["B"]))
         for number, (stage, prompt) in enumerate(stages, 1):
-            payload = request(args, container, csv_path, data, task, prompt, defects, files)
-            entry = {"round": number, "stage": stage, **record_input(payload)}
+            entry = None
+            payload = request(args, container, csv_path, data, task, prompt, defects, files,
+                              execution_error=generation_error)
+            entry = {"round": number, "stage": stage, "status": "running", **record_input(payload)}
             record["rounds"].append(entry)
             checkpoint()
             if stop.is_set():
@@ -100,7 +126,16 @@ def run(api, args, folder, row, task, data, prompts, defects, stop):
             response, headers = api.respond(payload)
             entry["request_id"] = headers.get("x-request-id")
             entry["metrics"] = measure(response, headers)
-            check_response(response, entry["metrics"])
+            traceback = check_response(response, entry["metrics"])
+            if traceback:
+                message = log_error(traceback)
+                print(message, file=sys.stderr, flush=True)
+                if number == len(stages):
+                    record.update(status="failed", error=message)
+                    return "failed"
+                generation_error = traceback
+                files = save_partial_draft(folder, api.download(container, "plot", partial=True))
+                continue
             if number == 1:
                 if not entry["metrics"]["code_interpreter_calls"]:
                     raise RuntimeError("Generation returned no Code Interpreter call.")
@@ -109,19 +144,32 @@ def run(api, args, folder, row, task, data, prompts, defects, stop):
                     save_pair(folder, "draft", files)
             else:
                 report = review(response, defects)
-                record["revised"] = any(report["defects"].values())
+                record["revised"] = bool(generation_error) or any(report["defects"].values())
                 if record["revised"]:
                     files = api.download(container, "revised")
-        save_pair(folder, "plot", files)
+            if number == len(stages):
+                save_pair(folder, "plot", files)
+            entry["status"] = "completed"
         record["status"] = "completed"
+        if generation_error:
+            print(f"{row['run_id']}: recovered during validation.", flush=True)
     except CancelledError:
         record["status"] = "cancelled"
         print(f"{row['run_id']}: cancelled before {stage} finished.", file=sys.stderr)
     except (Exception, KeyboardInterrupt) as exc:
-        stop.set()
-        message = f"{row['run_id']} ({stage}, round {len(record['rounds'])}): {type(exc).__name__}: {exc}"
+        if isinstance(exc, APIError):
+            record["http_status"] = exc.status
+            run_only = exc.status == 400
+        else:
+            run_only = (generation_error and stage == "validation"
+                        and isinstance(exc, (FileNotFoundError, ValueError, SyntaxError)))
+        if not run_only:
+            stop.set()
+        message = log_error(f"{type(exc).__name__}: {exc}")
         record.update(status="failed", error=message)
-        (folder / "error.txt").write_text(message + "\n", encoding="utf-8")
+        if run_only:
+            print(message, file=sys.stderr, flush=True)
+            return "failed"
         raise RuntimeError(message) from exc
     finally:
         checkpoint()
@@ -207,7 +255,9 @@ def execute(args):
             for field in fields:
                 if field not in IDENTITY:
                     row[field] = ""
-            run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects, stop)
+            status = run(api, args, folder, row, tasks[row["task_id"]], data, prompts, defects, stop)
+            if status == "failed":
+                return key
         except Exception:
             stop.set()
             raise
@@ -220,6 +270,7 @@ def execute(args):
     def batch_key(pair):
         return None if args.baseline_only else batches[rows[pair[1]]["task_id"]]
 
+    failed = []
     for _, group in groupby(enumerate(ids, 1), key=batch_key):
         try:
             with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
@@ -228,6 +279,8 @@ def execute(args):
                     for future in as_completed(futures):
                         if error := future.exception():
                             print(f"Error: {error}", file=sys.stderr, flush=True)
+                        elif key := future.result():
+                            failed.append(key)
                 except KeyboardInterrupt:
                     stop.set()
                     print("Stopping after in-flight requests finish.", file=sys.stderr)
@@ -235,6 +288,8 @@ def execute(args):
             write_table(results, fields, rows)
         if stop.is_set():
             raise RuntimeError("Batch stopped. Check the run records before restarting.")
+    if failed:
+        raise RuntimeError(f"Finished all selected runs. Failed: {', '.join(sorted(failed))}. Results: {results}")
     print(f"Completed. Results: {results}")
 
 

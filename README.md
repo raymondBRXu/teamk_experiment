@@ -65,7 +65,7 @@ is ready. All 12 can overlap. Add `--replicate 2` for the second replicate or
 `--output NAME` to choose a different folder. To reduce the risk of rate
 limits, lower the concurrency with `--concurrency 4`.
 
-After an error, check all 12 run records. Requests already sent can still
+After an error, check the run statuses. Requests already sent can still
 complete and incur charges. Use `--tasks` to repeat only unfinished tasks
 with the same output name and replicate.
 
@@ -144,8 +144,8 @@ draft or produces one revised pair. No third request is sent.
   leaves scores, `api_cost` and `runtime` blank for later entry.
   The original table remains a template. Do not edit the output table or start
   another batch with the same name while a batch is running.
-- `outputs/<name>/<run_id>/` contains `plot.py`, `plot.png` and `record.json`.
-  B and AB also retain `draft.py` and `draft.png`.
+- Completed runs have `plot.py`, `plot.png` and `record.json` in `outputs/<name>/<run_id>/`.
+  B and AB also retain the available draft files.
   The runner checks Python syntax and PNG file markers without executing generated code locally.
 - `rounds[].input` in the JSON lists the assembled text in request order.
   The dataset, draft code and draft image appear as file references. The JSON
@@ -160,14 +160,34 @@ draft or produces one revised pair. No third request is sent.
   Cache mode is explicit with no breakpoints. Reported nonzero
   cache reads or writes stop the experiment.
 
-Reusing an output name replaces only runs actually started and clears their old
-scores and costs. Errors stop the batch without automatic retries. The terminal
-and the failed run's `error.txt` identify the run and stage. Completed rounds stay
-in the JSON, so totals on a failed run can be partial. Preflight errors stop
-before any run or output changes.
+### Errors confined to one run
 
-If another run fails, the runner stops sending new model requests. For B and AB,
-the outcome depends on when the error occurs.
+An HTTP 400 response, including `invalid_prompt`, ends the affected run
+immediately for any treatment or round. The runner records `status: failed`
+and `http_status: 400`, prints the error and saves it in `error.txt`. It skips
+any remaining round without retrying. Earlier drafts and measurements are
+retained. Other runs and later batches continue.
+
+A traceback in Code Interpreter logs marks that round `failed`. The terminal,
+`error.txt` and `rounds[].error` show the error. Other runs and later batches continue.
+
+- **Baseline or A, or B/AB round 2.** The run ends with `status: failed`.
+- **B/AB round 1.** Round 2 receives the traceback and any available draft files,
+  even if neither file was produced. It must execute the repaired script and
+  deliver both revised files. If successful, the run is `completed` and the
+  two round statuses are `failed`, then `completed`. A missing or invalid
+  repair leaves the run `failed`. No extra round is added.
+
+Check the top-level `status` in `record.json` for the final outcome. Recovered
+runs keep their error log and include both rounds in their usage and runtime.
+After all selected runs finish, the runner lists any unresolved failures and
+exits with code 1 if any remain.
+
+### Batch interruptions and retries
+
+Preflight errors stop before any run or output changes. Other API errors, network failures and
+batch-level errors stop new requests without automatic retries. For other B and
+AB runs, the outcome depends on when the interruption occurs.
 
 - **Round 2 pending.** If round 1 succeeds, the runner keeps the draft and
   first-round metrics, skips validation and marks the run `cancelled`.
@@ -177,8 +197,9 @@ the outcome depends on when the error occurs.
 Requests already sent can still incur charges. Runs that never started keep
 their old files and scores.
 
-To restart at a failed run, use its original output name and replicate. This
-repeats the run from generation and replaces its error record. Copy the failed
+To restart a failed run, use its original output name and replicate. This
+repeats generation, replaces the error record and clears old scores and costs
+only for runs that actually start. Copy the failed
 folder first if you need its usage for separate accounting.
 
 ```sh

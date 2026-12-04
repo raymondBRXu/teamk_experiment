@@ -8,6 +8,12 @@ import ssl
 from uuid import uuid4
 
 
+class APIError(RuntimeError):
+    def __init__(self, status, path, message):
+        self.status = status
+        super().__init__(f"HTTP {status} ({path}): {message}")
+
+
 class API:
     def __init__(self):
         self.key = os.environ.get("SYSEN5300_PROJECT_1", "").strip()
@@ -28,7 +34,7 @@ class API:
             data = response.read()
             if not 200 <= response.status < 300:
                 message = data.decode(errors="replace").replace(self.key, "[REDACTED]")
-                raise RuntimeError(f"HTTP {response.status} ({path}): {message}")
+                raise APIError(response.status, path, message)
             return data, {k.lower(): v for k, v in response.getheaders()}
         finally:
             conn.close()
@@ -51,14 +57,17 @@ class API:
         data, headers = self.request("responses", payload)
         return json.loads(data), headers
 
-    def download(self, container_id, stem):
+    def download(self, container_id, stem, *, partial=False):
         base = f"containers/{container_id}/files"
         listing, _ = self.request(base + "?limit=100")
         files = {Path(f["path"]).name: f["id"] for f in json.loads(listing)["data"]}
         result = []
         for name in (stem + ".py", stem + ".png"):
             if name not in files:
-                raise RuntimeError(f"Missing {name} in container. Available files: {list(files)}")
+                if partial:
+                    result.append(b"")
+                    continue
+                raise FileNotFoundError(f"Missing {name} in container. Available files: {list(files)}")
             data, _ = self.request(f"{base}/{files[name]}/content")
             result.append(data)
         return result

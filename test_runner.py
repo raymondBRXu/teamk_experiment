@@ -20,9 +20,10 @@ PNG = {
     "plot": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==",
     "revised": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==",
 }
+TRACEBACK = "Traceback (most recent call last):\nValueError: broken axis"
 
 
-def artifacts(container, stem):
+def artifacts(container, stem, partial=False):
     return f"print('{stem}')".encode(), base64.b64decode(PNG[stem])
 
 
@@ -38,6 +39,7 @@ class RunnerTests(unittest.TestCase):
             (root / "prompts" / f"{name}.md").write_text(f"PROMPT_{name}")
         self.out = root / "outputs" / "test"
         self.log = io.StringIO()
+        self.tracebacks = {}
         stack.enter_context(patch.object(runner, "ROOT", root))
         self.api = stack.enter_context(patch.object(runner, "API")).return_value
         self.api.create_container.side_effect = (f"cntr_{i}" for i in range(1, 97))
@@ -49,13 +51,18 @@ class RunnerTests(unittest.TestCase):
         container = payload["tools"][0]["container"]
         text = "Files ready."
         output = [{"type": "code_interpreter_call", "status": "completed", "container_id": container}]
+        stage = "validation" if "text" in payload else "generation"
         if "text" in payload:
             fields = payload["text"]["format"]["schema"]["properties"]["defects"]["properties"]
             defects = dict.fromkeys(fields, False)
             defects["label_defect"] = container == "cntr_4"
             text = json.dumps({"defects": defects, "notes": "Checked the draft."})
-            if not any(defects.values()):
+            if not any(defects.values()) and container not in self.tracebacks:
                 output.clear()
+        if self.tracebacks.get(container) == stage:
+            output[0]["outputs"] = [{"type": "logs", "logs": TRACEBACK}]
+            if stage == "validation":
+                output[0]["status"] = "failed"
         output.append({"type": "reasoning", "encrypted_content": "opaque_reasoning"})
         output.append({"type": "message", "content": [{"type": "output_text", "text": text}]})
         return {
@@ -170,10 +177,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([r["runtime"] for r in self.rows()[:2]], ["", "5"])
         self.assertEqual(record.read_bytes(), saved)
 
-    def test_validation_error_stops_execution_and_preserves_draft(self):
+    def test_http_400_fails_only_the_current_run_in_either_round(self):
+        barrier = Barrier(3, timeout=5)
+
+        def respond(payload):
+            if payload["tools"][0]["container"] != "cntr_4":  # First task, runs B, A and AB.
+                if "text" not in payload:
+                    barrier.wait()
+                if payload["input"][0]["content"][2]["text"] != "PROMPT_A":
+                    raise runner.APIError(400, "responses", "invalid_prompt")
+            return self.respond(payload)
+
+        self.api.respond.side_effect = respond
+        self.assertEqual(self.execute(4, "--start-at", "r002", "--concurrency", "3"), 1)
+        self.assertEqual(self.api.respond.call_count, 5)
+        for key, rounds in (("r002", 1), ("r004", 2)):
+            folder = self.out / key
+            record = json.loads((folder / "record.json").read_text())
+            self.assertEqual(record["status"], "failed")
+            self.assertEqual(record["http_status"], 400)
+            self.assertEqual(len(record["rounds"]), rounds)
+            self.assertIn("invalid_prompt", (folder / "error.txt").read_text())
+        for name in ("draft.py", "draft.png"):
+            self.assertTrue((self.out / "r004" / name).is_file())
+        for key in ("r003", "r005"):
+            self.assertEqual(json.loads((self.out / key / "record.json").read_text())["status"], "completed")
+
+    def test_http_429_stops_execution_and_preserves_draft(self):
         def fail_validation(payload):
             if "text" in payload:
-                raise RuntimeError("Test API error")
+                raise runner.APIError(429, "responses", "Test API error")
             return self.respond(payload)
 
         self.api.respond.side_effect = fail_validation
@@ -193,6 +226,61 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.execute(1, "--start-at", "r002"), 0, self.log.getvalue())
         self.assertFalse((folder / "error.txt").exists())
         self.assertTrue((folder / "plot.png").is_file())
+
+    def test_tracebacks_fail_only_affected_runs(self):
+        self.tracebacks = {"cntr_1": "generation", "cntr_2": "validation"}
+        self.assertEqual(self.execute(5), 1)
+        self.assertEqual(self.api.respond.call_count, 7)
+        for i in range(1, 6):
+            folder = self.out / f"r{i:03}"
+            record = json.loads((folder / "record.json").read_text())
+            self.assertEqual(record["status"], "failed" if i <= 2 else "completed")
+            if i <= 2:
+                self.assertIn(TRACEBACK, (folder / "error.txt").read_text())
+                self.assertEqual(record["rounds"][-1]["status"], "failed")
+                self.assertEqual(record["totals"]["input_tokens"], 100 * i)
+
+    def test_validation_repairs_failed_generation_with_available_draft(self):
+        self.tracebacks = {"cntr_2": "generation", "cntr_4": "generation"}
+
+        def download(container, stem, partial=False):
+            code, png = artifacts(container, stem)
+            if partial and container == "cntr_2":
+                png = b""
+            return code, png
+
+        self.api.download.side_effect = download
+        self.assertEqual(self.execute(4), 0, self.log.getvalue())
+        self.assertEqual(self.api.respond.call_count, 6)
+        for i, call_index in ((2, 2), (4, 5)):
+            folder = self.out / f"r{i:03}"
+            record = json.loads((folder / "record.json").read_text())
+            payload = self.api.respond.call_args_list[call_index].args[0]
+            self.assertEqual(payload["tools"][0]["container"], record["container_id"])
+            self.assertEqual(payload["tool_choice"], "required")
+            content = payload["input"][0]["content"]
+            text = "\n".join(part.get("text", "") for part in content)
+            for expected in (TRACEBACK, "PROMPT_B", "print('plot')", "revised.py"):
+                self.assertIn(expected, text)
+            self.assertEqual(any(p["type"] == "input_image" for p in content), i == 4)
+            self.assertEqual((folder / "draft.png").exists(), i == 4)
+            self.assertIn(TRACEBACK, (folder / "error.txt").read_text())
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual([r["status"] for r in record["rounds"]], ["failed", "completed"])
+            self.assertEqual(record["totals"]["runtime"], 2.5)
+            self.assertEqual(record["totals"]["input_tokens"], 200)
+            self.assertTrue(record["revised"])
+            self.assertEqual((folder / "plot.png").read_bytes(), base64.b64decode(PNG["revised"]))
+
+    def test_missing_revision_fails_only_the_recovery_run(self):
+        self.tracebacks = {"cntr_1": "generation"}
+        self.api.download.side_effect = [(b"", b""), FileNotFoundError("Missing revised.png"),
+                                         artifacts(None, "plot")]
+        self.assertEqual(self.execute(2, "--start-at", "r002"), 1)
+        folder = self.out / "r002"
+        self.assertEqual(json.loads((folder / "record.json").read_text())["status"], "failed")
+        self.assertIn("Missing revised.png", (folder / "error.txt").read_text())
+        self.assertTrue((self.out / "r003" / "plot.png").exists())
 
     def test_full_replicates_and_new_defect(self):
         self.assertEqual(self.execute(), 0, self.log.getvalue())

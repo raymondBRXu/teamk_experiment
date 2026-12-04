@@ -4,7 +4,7 @@ import base64
 import json
 
 
-def request(args, container_id, csv_path, data, task, prompt, defects, draft=None):
+def request(args, container_id, csv_path, data, task, prompt, defects, draft=None, execution_error=""):
     content = [
         {"type": "input_text", "text": f"mpg_frozen.csv\n{data.decode()}"},
         {"type": "input_text", "text": task},
@@ -37,16 +37,34 @@ def request(args, container_id, csv_path, data, task, prompt, defects, draft=Non
         )
     else:
         code, png = draft
-        content += [
-            {"type": "input_text", "text": "Draft Python code:\n" + code.decode()},
-            {"type": "input_image", "detail": "high",
-             "image_url": "data:image/png;base64," + base64.b64encode(png).decode()},
-        ]
+        if code:
+            source = code.decode(errors="replace" if execution_error else "strict")
+            content.append({"type": "input_text", "text": "Draft Python code:\n" + source})
+        if png:
+            content.append({"type": "input_image", "detail": "high",
+                            "image_url": "data:image/png;base64," + base64.b64encode(png).decode()})
+        if execution_error:
+            payload["tool_choice"] = "required"
+            content.append({"type": "input_text", "text": "Draft execution logs:\n" + execution_error})
+            if not code:
+                instructions += "Draft Python code is missing. "
+            if not png:
+                instructions += "Draft PNG is missing. "
+            instructions += (
+                "Apply the validation instructions to the original task, execution logs and "
+                "available draft files. Report a boolean for each defect in the DRAFT. "
+                "The execution failed, so a revision is required even if all flags are false. "
+                "Create /mnt/data/revised.py, run it in Code Interpreter to produce "
+                "/mnt/data/revised.png and verify both files. "
+            )
+        else:
+            instructions += (
+                "Inspect the attached draft PNG and code against the task and the validation "
+                "instructions. Report a boolean for each defect in the DRAFT. If all are "
+                "false, keep the original files unchanged. If any are true, correct the "
+                "defects in one revision, saving /mnt/data/revised.py and /mnt/data/revised.png. "
+            )
         instructions += (
-            "Inspect the attached draft PNG and code against the task and the validation "
-            "instructions. Report a boolean for each defect in the DRAFT. If all are "
-            "false, keep the original files unchanged. If any are true, correct the "
-            "defects in one revision, saving /mnt/data/revised.py and /mnt/data/revised.png. "
             "In notes, briefly explain each finding, any changes and remaining issues "
             "in English, and link the selected files. "
         )
@@ -88,23 +106,25 @@ def record_input(payload):
 
 
 def check_response(response, metrics):
+    """Return Python tracebacks for the runner to handle. Other errors are fatal."""
     if response.get("error") or response["status"] != "completed":
         detail = response.get("error") or response.get("incomplete_details")
         raise RuntimeError(f"Response {response['status']}: {detail}")
     if metrics["cached_tokens"] or metrics["cache_write_tokens"]:
         raise RuntimeError("Unexpected prompt cache usage. See record.json.")
+    tracebacks = []
     for item in response["output"]:
         if item["type"] == "code_interpreter_call":
-            if item["status"] != "completed":
-                logs = "\n".join(o["logs"] for o in item.get("outputs") or [] if "logs" in o)
+            logs = "\n".join(o["logs"] for o in item.get("outputs") or [] if "logs" in o)
+            if "Traceback (most recent call last)" in logs:
+                tracebacks.append(logs)
+            elif item["status"] != "completed":
                 raise RuntimeError(f"Code Interpreter {item['status']}: {logs}")
-            for output in item.get("outputs") or []:
-                if "Traceback (most recent call last)" in output.get("logs", ""):
-                    raise RuntimeError(output["logs"])
         if item["type"] == "message":
             for part in item["content"]:
                 if part["type"] == "refusal":
                     raise RuntimeError(part["refusal"])
+    return "\n".join(tracebacks)
 
 
 def review(response, defects):

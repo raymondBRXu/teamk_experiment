@@ -19,7 +19,9 @@ Prefer direct labels when they reduce lookup; otherwise place a compact legend o
 4. Allocate space before rendering
 Design at the common final width of 183 mm. Target at least 8-point essential text at that displayed width; this is a construction target, not an automatic scoring threshold. Choose height from the number of groups and panels. Reserve space for long category names, title, units, legend, and any essential method note. Wrap long text rather than shrinking it to fit.
 
-Place annotations in reserved space or offset them from marks with a leader when needed. Use consistent numeric precision sufficient for the comparison. Use an informative title supported by the computed result, or a neutral question-focused title when a stronger claim is unwarranted. Show sample sizes or limitations where they materially affect the requested interpretation; distinguish absent groups from zero-valued observations.
+Use a concise, neutral title that names the subject or comparison. Keep answers, conclusions, and computed results out of the title. Show results through the plotted data and use direct labels or brief annotations near the relevant marks when needed.
+
+Place annotations in reserved space or offset them from marks with a leader when needed. Use consistent numeric precision sufficient for the comparison. Show sample sizes or limitations where they materially affect the requested interpretation; distinguish absent groups from zero-valued observations.
 
 5. Produce the deliverable
 Implement the figure with explicit dimensions, font sizes, scales, label placement, and group encodings rather than relying entirely on plotting defaults. Keep source data and transformations traceable in the standalone script. Follow the executor's file naming, execution, and response instructions. This module guides initial construction; do not add a separate critique-and-revision round.
