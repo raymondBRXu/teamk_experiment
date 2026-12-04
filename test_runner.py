@@ -215,38 +215,71 @@ class RunnerTests(unittest.TestCase):
     def test_empty_prompt_and_dry_run_make_no_calls(self):
         (runner.ROOT / "prompts" / "B.md").write_text("")
         self.assertEqual(self.execute(4, "--dry-run", "--concurrency", "3"), 0)
-        for invalid in ("0", "5"):
+        for invalid in ("0", "13"):
             with self.assertRaises(SystemExit):
                 self.execute(4, "--dry-run", "--concurrency", invalid)
         self.assertEqual(self.execute(4), 1)
         self.api.create_container.assert_not_called()
         self.assertFalse(self.out.exists())
 
-    def test_parallel_runs_finish_one_task_before_starting_the_next(self):
-        barrier = Barrier(4, timeout=5)
+    def test_baselines_can_run_all_twelve_tasks_in_parallel(self):
+        barrier = Barrier(12, timeout=5)
 
         def respond(payload):
-            if "text" not in payload:
-                if "average highway mpg" not in payload["input"][0]["content"][1]["text"]:
-                    for i in range(1, 5):
-                        record = json.loads((self.out / f"r00{i}" / "record.json").read_text())
-                        self.assertEqual(record["status"], "completed")
-                barrier.wait()
+            self.assertNotIn("text", payload)
+            barrier.wait()
             return self.respond(payload)
 
         self.api.respond.side_effect = respond
-        self.assertEqual(self.execute(8, "--concurrency", "4"), 0, self.log.getvalue())
+        status = self.execute(None, "--baseline-only", "--concurrency", "12")
+        self.assertEqual(status, 0, self.log.getvalue())
+        self.assertEqual(self.api.respond.call_count, 12)
+        folders = sorted(p for p in self.out.iterdir() if p.is_dir())
+        self.assertEqual([p.name for p in folders], [f"r{i:03}" for i in range(1, 49, 4)])
+        for i, folder in enumerate(folders, 1):
+            record = json.loads((folder / "record.json").read_text())
+            self.assertEqual(record["task_id"], f"t{i:02}")
+            self.assertEqual(record["treatment"], "baseline")
+            self.assertEqual(record["concurrency"], 12)
+            self.assertEqual([r["stage"] for r in record["rounds"]], ["generation"])
+
+    def test_parallel_runs_finish_one_task_before_starting_the_next(self):
+        self.check_parallel_batches(4)
+
+    def test_twelve_parallel_runs_finish_three_tasks_before_the_fourth(self):
+        self.check_parallel_batches(12)
+
+    def check_parallel_batches(self, workers):
+        barrier = Barrier(workers, timeout=5)
+        last_task = Barrier(4, timeout=5)
+        limit = workers + 4
+
+        def respond(payload):
+            if "text" not in payload:
+                container = payload["tools"][0]["container"]
+                if int(container.removeprefix("cntr_")) <= workers:
+                    barrier.wait()
+                else:
+                    for i in range(1, workers + 1):
+                        record = json.loads((self.out / f"r{i:03}" / "record.json").read_text())
+                        self.assertEqual(record["status"], "completed")
+                    last_task.wait()
+            return self.respond(payload)
+
+        self.api.respond.side_effect = respond
+        self.assertEqual(self.execute(limit, "--concurrency", str(workers)), 0, self.log.getvalue())
         calls = {}
         for call in self.api.respond.call_args_list:
             payload = call.args[0]
             container = payload["tools"][0]["container"]
             calls.setdefault(container, []).append("validation" if "text" in payload else "generation")
-        self.assertEqual(len(calls), 8)
-        for row in self.rows()[:8]:
+        self.assertEqual(len(calls), limit)
+        for row in self.rows()[:limit]:
             record = json.loads((self.out / row["run_id"] / "record.json").read_text())
             expected = ["generation", "validation"] if row["validation"] == "1" else ["generation"]
             self.assertEqual(calls[record["container_id"]], expected)
-            self.assertEqual(record["concurrency"], 4)
+            self.assertEqual([entry["stage"] for entry in record["rounds"]], expected)
+            self.assertEqual(record["concurrency"], workers)
             self.assertEqual(record["totals"]["runtime"], len(expected) * 1.25)
             self.assertEqual(record["totals"]["input_tokens"], len(expected) * 100)
 

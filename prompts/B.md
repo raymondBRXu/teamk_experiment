@@ -1,10 +1,12 @@
 Review the first output against the original user request. If a figure was produced, read it as the intended reader would. Then use the source records, script, execution report, and actual color and grayscale previews to check all eight items.
-- D1 — No usable figure. Did the script produce a readable PNG containing the chart?
-- D2 — Wrong comparison or measure. Does the chart use the requested records, groups, and statistic? Identify the mark that represents the requested measure.
-- D3 — Incorrect value. Independently recompute one value central to the question from the source records. Compare it with the plotted value, allowing for the rounding shown.
-- D4 — Missing part of the answer. Locate a visible answer to each part of the request. A result calculated in the script still needs to appear in the figure if the reader needs it to answer the question.
-- D5 — Missing or incorrect label. Check that group names, units, legend entries, and the direction of any difference are clear and correct.
-- D6 — Misleading scale. Check that tick spacing, baselines, and scales across panels give an accurate impression of the differences being compared.
-- D7 — Groups cannot be distinguished. In both color and grayscale, check that the reader can tell which group each relevant mark or line belongs to.
-- D8 — Text is covered or cut off. Inspect labels, counts, and annotations at the final width of 183 mm. Look for points or lines crossing characters, text overlapping other text, and characters cut off at the figure edge. Check the highest and lowest observations as well as crowded areas.
-If the first execution produced no usable figure, use the script and execution report to locate the cause. Fix all confirmed defects in one complete script. Preserve the parts that already work. If the figure passes, return the original script unchanged. Return only the script. The executor runs changed code once.
+
+- [ ] **D1 · Layout.** Check for clipped text, overlapping labels and crowded panels. Make sure the legend and annotations leave the data visible.
+- [ ] **D2 · Accuracy.** Recompute the key values from the CSV. Check that plotted marks and quoted numbers match, including signs, units and rounding.
+- [ ] **D3 · Complete output.** Confirm the standalone script runs and produces a readable PNG with every intended panel.
+- [ ] **D4 · Chart elements.** Check that the title, axis labels, units, group names and any legend or data labels are correct. Add missing elements needed to interpret the chart.
+- [ ] **D5 · Complete answer.** Match every part of the request to visible evidence in the figure, including secondary comparisons and requested caveats.
+- [ ] **D6 · Unnecessary information.** Remove repeated text, redundant numbers and decorations that distract from the answer. Keep essential context.
+- [ ] **D7 · Visual style.** Use distinct, restrained colors and keep groups distinguishable in grayscale. At 183 mm wide, check font consistency, title size and text legibility. Center the figure where space allows.
+- [ ] **D8 · Ease of finding the answer.** Can a reader spot the main result without doing extra calculations? If the question asks which group stands out, label or highlight it directly.
+
+Deliver both the final Python script and the PNG it produces. If the draft passes, keep both files unchanged. Otherwise, fix the confirmed defects in one revision, run the revised script in Code Interpreter and verify that both files exist at the requested paths. Report defects in the original draft using the required JSON format and link both final files in `notes`.

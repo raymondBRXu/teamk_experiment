@@ -140,6 +140,10 @@ def execute(args):
         raise ValueError("The frozen CSV has changed.")
 
     ids = [key for key, row in rows.items() if row["replicate"] == str(args.replicate)]
+    if args.baseline_only:
+        ids = [key for key in ids if treatment(rows[key]) == "baseline"]
+        if len(ids) != len(tasks) or {rows[key]["task_id"] for key in ids} != set(tasks):
+            raise ValueError("Expected one baseline run per task in the selected replicate.")
     if args.tasks:
         if len(args.tasks) != len(set(args.tasks)):
             raise ValueError("List each task number only once.")
@@ -208,8 +212,15 @@ def execute(args):
             stop.set()
             raise
 
-    # Workers only change their own row. Save the table once all workers have finished.
-    for _, group in groupby(enumerate(ids, 1), key=lambda pair: rows[pair[1]]["task_id"]):
+    # Group by selected task order, even when --start-at or --limit cuts a task short.
+    task_order = dict.fromkeys(rows[key]["task_id"] for key in ids)
+    tasks_per_batch = 1 if args.concurrency <= 4 else 3
+    batches = {task: i // tasks_per_batch for i, task in enumerate(task_order)}
+
+    def batch_key(pair):
+        return None if args.baseline_only else batches[rows[pair[1]]["task_id"]]
+
+    for _, group in groupby(enumerate(ids, 1), key=batch_key):
         try:
             with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
                 try:
@@ -233,9 +244,11 @@ def main(argv=None):
     parser.add_argument("--replicate", type=int, choices=(1, 2), default=1)
     parser.add_argument("--tasks", type=int, nargs="+", metavar="N",
                         help="Run only these task numbers in the given order, e.g. --tasks 01 04")
+    parser.add_argument("--baseline-only", action="store_true",
+                        help="Select only baseline runs and allow concurrency across tasks")
     parser.add_argument("--limit", type=int, help="Maximum number of runs")
-    parser.add_argument("--concurrency", type=int, choices=range(1, 5), default=1,
-                        help="Maximum simultaneous runs within one task (default: 1)")
+    parser.add_argument("--concurrency", type=int, choices=range(1, 13), default=1,
+                        help="Maximum simultaneous runs (default: 1). Above 4, regular batches span three tasks.")
     parser.add_argument("--start-at", help="Start at this run ID, inclusive")
     parser.add_argument("--model", default="gpt-6-luna")
     parser.add_argument("--reasoning-effort", default="medium")

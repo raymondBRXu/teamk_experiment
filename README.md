@@ -52,6 +52,23 @@ The runner applies these options in order within the chosen replicate.
 
 `--concurrency` controls how many runs can overlap and does not change the total.
 
+## Run all 12 baselines in parallel
+
+```sh
+./run_baseline.sh --dry-run
+./run_baseline.sh
+```
+
+The script runs replicate 1 in `outputs/baseline/` using `--baseline-only
+--concurrency 12`. Each task sends one model request as soon as its container
+is ready. All 12 can overlap. Add `--replicate 2` for the second replicate or
+`--output NAME` to choose a different folder. To reduce the risk of rate
+limits, lower the concurrency with `--concurrency 4`.
+
+After an error, check all 12 run records. Requests already sent can still
+complete and incur charges. Use `--tasks` to repeat only unfinished tasks
+with the same output name and replicate.
+
 ## Environment and offline checks
 
 ```sh
@@ -88,10 +105,19 @@ uv run runner.py --output main --replicate 2 --concurrency 4
 Replicate 1 is the default. Each replicate has 48 runs and 72 model requests.
 Container setup and file transfers are separate API operations.
 
-`--concurrency` sets the maximum number of simultaneous runs within a task
-(1–4, default 1). The next task starts only after all selected runs for the
-current task finish. Concurrency can affect response times, so each
-`record.json` includes the setting.
+For regular experiments, `--concurrency` sets the maximum number of simultaneous
+runs (1–12, default 1). Settings 1–4 run one task at a time. Settings 5–12
+group up to three selected tasks per batch. The next batch waits for every
+run in the current batch, including B and AB validation.
+
+```sh
+uv run runner.py --output main --replicate 1 --concurrency 12
+```
+
+This runs four batches of 3 tasks × 4 treatments. Each full batch has
+12 runs and 18 model requests, with at most 12 requests in flight.
+With `--baseline-only`, all selected tasks share one batch.
+Concurrency can affect response times, so each `record.json` includes the setting.
 
 `--limit` counts runs. Defaults are `--model gpt-6-luna --reasoning-effort medium
 --max-output-tokens 32768` per response. Other models must support the same tools,
@@ -159,10 +185,10 @@ folder first if you need its usage for separate accounting.
 uv run runner.py --output main --replicate 2 --start-at r060 --limit 1
 ```
 
-The example repeats only `r060`. Check all run IDs for the interrupted task.
+The example repeats only `r060`. Check all run IDs in the interrupted batch.
 Later IDs may have completed while earlier ones were cancelled. Repeat each
 unfinished run with `--limit 1` to preserve completed results. Then resume at
-the first ID of the next task without `--limit`, using the original concurrency.
+the first ID of the next batch without `--limit`, using the original concurrency.
 
 ## Reproduce a plot locally
 

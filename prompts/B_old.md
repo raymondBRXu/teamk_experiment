@@ -1,0 +1,10 @@
+Review the first output against the original user request. If a figure was produced, read it as the intended reader would. Then use the source records, script, execution report, and actual color and grayscale previews to check all eight items.
+- D1 — No usable figure. Did the script produce a readable PNG containing the chart?
+- D2 — Wrong comparison or measure. Does the chart use the requested records, groups, and statistic? Identify the mark that represents the requested measure.
+- D3 — Incorrect value. Independently recompute one value central to the question from the source records. Compare it with the plotted value, allowing for the rounding shown.
+- D4 — Missing part of the answer. Locate a visible answer to each part of the request. A result calculated in the script still needs to appear in the figure if the reader needs it to answer the question.
+- D5 — Missing or incorrect label. Check that group names, units, legend entries, and the direction of any difference are clear and correct.
+- D6 — Misleading scale. Check that tick spacing, baselines, and scales across panels give an accurate impression of the differences being compared.
+- D7 — Groups cannot be distinguished. In both color and grayscale, check that the reader can tell which group each relevant mark or line belongs to.
+- D8 — Text is covered or cut off. Inspect labels, counts, and annotations at the final width of 183 mm. Look for points or lines crossing characters, text overlapping other text, and characters cut off at the figure edge. Check the highest and lowest observations as well as crowded areas.
+If the first execution produced no usable figure, use the script and execution report to locate the cause. Fix all confirmed defects in one complete script. Preserve the parts that already work. If the figure passes, return the original script unchanged. Return only the script. The executor runs changed code once. 
